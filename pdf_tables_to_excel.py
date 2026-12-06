@@ -110,6 +110,34 @@ def cell_chars(page, bbox):
             and c["text"] != "\n" and not _is_watermark(c)]
 
 
+QUOTES = "'\u2019\u2018`\u00b4"     # apostrophes: their box is narrow, never a word gap (don't, it's)
+
+
+def _is_cjk(ch):
+    return ord(ch) >= 0x2E80
+
+
+def _break(prev, line, right):
+    """Text between two lines of a cell. If the previous line ran up to the cell's right edge (the
+    next word would not have fit) the PDF wrapped it itself, so Excel's own wrap is enough: join
+    with a space (nothing between CJK characters). If it stopped short, the break was deliberate:
+    keep '\\n'."""
+    pl = [c for c in prev if c["text"].strip()]
+    nl = [c for c in line if c["text"].strip()]
+    if not pl or not nl or not all(c["upright"] for c in pl + nl):
+        return "\n"
+    free = right - max(c["x1"] for c in pl)
+    word = [nl[0]]
+    for c in nl[1:]:
+        if _is_cjk(word[-1]["text"][-1]) or c["x0"] - word[-1]["x1"] > WORD_GAP * c["size"]:
+            break
+        word.append(c)
+    width = word[-1]["x1"] - word[0]["x0"]
+    if free >= width + 0.5 * max(c["size"] for c in pl):
+        return "\n"
+    return "" if _is_cjk(pl[-1]["text"][-1]) and _is_cjk(nl[0]["text"][0]) else " "
+
+
 def cell_runs(page, bbox):
     """Return [(text, kind)] runs; kind is '', 'sub' or 'sup'. Every line of the cell in the PDF
     stays its own line ('\\n' between them), so the Excel cell reads like the PDF."""
@@ -118,13 +146,14 @@ def cell_runs(page, bbox):
     for i, line in enumerate(lines):
         letters = [c for c in line if c["text"].strip()]
         if i:
-            runs.append(("\n", ""))
+            runs.append((_break(lines[i - 1], line, bbox[2]), ""))
         big = max(c["size"] for c in letters)
         ref_base = next(c["matrix"][5] for c in letters if c["size"] >= big - 0.05)
         prev = None
         for c in line:
             # PDFs without real space characters separate words only by a gap: restore the space
             if (prev is not None and c["text"].strip() and prev["text"].strip() and c["upright"] and prev["upright"]
+                    and c["text"] not in QUOTES and prev["text"] not in QUOTES
                     and c["x0"] - prev["x1"] > WORD_GAP * max(c["size"], prev["size"])):
                 runs.append((" ", ""))
             prev = c if c["text"].strip() else None
